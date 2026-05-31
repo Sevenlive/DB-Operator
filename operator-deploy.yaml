@@ -1,0 +1,85 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: db-operator-sa
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: db-operator-role
+rules:
+  # Database Custom Resources
+  - apiGroups: ["db.n3infra.de"]
+    resources: ["databaseinstances", "databaseinstances/status", "databaseinstances/finalizers", "databases", "databases/status", "databases/finalizers", "databaseusers", "databaseusers/status", "databaseusers/finalizers", "backupschedules", "backupschedules/status", "backupschedules/finalizers"]
+    verbs: ["*"]
+  # Core Kubernetes Resources
+  - apiGroups: [""]
+    resources: ["secrets", "persistentvolumeclaims", "services"]
+    verbs: ["*"]
+  # Apps Kubernetes Resources
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["*"]
+  # Batch Kubernetes Resources
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["*"]
+  # Events monitoring
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  # Namespaces watch for Kopf framework
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  # Kopf peering and coordination (optional, but helpful for running multiple replicas)
+  - apiGroups: ["kopf.dev"]
+    resources: ["kopfpeerings"]
+    verbs: ["*"]
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: db-operator-rolebinding
+subjects:
+  - kind: ServiceAccount
+    name: db-operator-sa
+    namespace: default
+roleRef:
+  kind: ClusterRole
+  name: db-operator-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db-operator
+  namespace: default
+  labels:
+    app: db-operator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: db-operator
+  template:
+    metadata:
+      labels:
+        app: db-operator
+    spec:
+      serviceAccountName: db-operator-sa
+      containers:
+        - name: operator
+          image: db-operator:latest
+          imagePullPolicy: IfNotPresent
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+            requests:
+              cpu: "100m"
+              memory: "128Mi"

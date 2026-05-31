@@ -1,0 +1,6 @@
+kopf>=1.36.0
+kubernetes>=28.0.0
+pyyaml>=6.0
+pymysql>=1.1.0
+psycopg2-binary>=2.9.9
+pymongo>=4.6.0
