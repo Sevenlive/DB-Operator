@@ -40,6 +40,12 @@ spec:
                   type: string
                 version:
                   type: string
+                tailscale:
+                  type: object
+                  properties:
+                    enable:
+                      type: boolean
+                      default: false
             status:
               type: object
               properties:

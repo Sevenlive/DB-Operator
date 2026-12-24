@@ -181,15 +181,19 @@ def reconcile_pvc(core_api, name, namespace, storage, storage_class, logger):
         core_api.create_namespaced_persistent_volume_claim(namespace, pvc_body)
     return pvc_name
 
-def reconcile_service(core_api, name, namespace, db_type, db_port, logger):
+def reconcile_service(core_api, name, namespace, db_type, db_port, logger, tailscale_enabled=False):
     service_name = f"{name}-service"
+    metadata = {
+        "name": service_name,
+        "namespace": namespace
+    }
+    if tailscale_enabled:
+        metadata["annotations"] = {"tailscale.com/expose": "true"}
+
     service_body = {
         "apiVersion": "v1",
         "kind": "Service",
-        "metadata": {
-            "name": service_name,
-            "namespace": namespace
-        },
+        "metadata": metadata,
         "spec": {
             "ports": [
                 {
@@ -207,8 +211,23 @@ def reconcile_service(core_api, name, namespace, db_type, db_port, logger):
     kopf.adopt(service_body)
     
     try:
-        core_api.read_namespaced_service(service_name, namespace)
-        logger.info(f"Service {service_name} already exists.")
+        existing_svc = core_api.read_namespaced_service(service_name, namespace)
+        existing_annotations = existing_svc.metadata.annotations or {}
+        currently_exposed = existing_annotations.get("tailscale.com/expose") == "true"
+        if tailscale_enabled and not currently_exposed:
+            logger.info(f"Enabling Tailscale exposure on Service {service_name}")
+            core_api.patch_namespaced_service(
+                service_name, namespace,
+                {"metadata": {"annotations": {"tailscale.com/expose": "true"}}}
+            )
+        elif not tailscale_enabled and "tailscale.com/expose" in existing_annotations:
+            logger.info(f"Disabling Tailscale exposure on Service {service_name}")
+            core_api.patch_namespaced_service(
+                service_name, namespace,
+                {"metadata": {"annotations": {"tailscale.com/expose": None}}}
+            )
+        else:
+            logger.info(f"Service {service_name} already exists.")
     except k8s.exceptions.ApiException as e:
         if e.status != 404:
             raise e
@@ -353,6 +372,7 @@ def reconcile_database_instance(spec, name, namespace, patch, logger, **kwargs):
     db_user = spec.get('user', 'admin')
     db_version = spec.get('version')
     db_password = spec.get('password')
+    tailscale_enabled = bool((spec.get('tailscale') or {}).get('enable', False))
     
     if db_type not in ["mysql", "postgres", "mongodb"]:
         raise kopf.PermanentError(f"Unsupported database type: {db_type}")
@@ -376,7 +396,10 @@ def reconcile_database_instance(spec, name, namespace, patch, logger, **kwargs):
     pvc_name = reconcile_pvc(core_api, name, namespace, storage, storage_class, logger)
     
     # 3. Reconcile Service
-    service_name = reconcile_service(core_api, name, namespace, db_type, db_port, logger)
+    service_name = reconcile_service(
+        core_api, name, namespace, db_type, db_port, logger,
+        tailscale_enabled=tailscale_enabled
+    )
     
     # 4. Reconcile StatefulSet
     statefulset_name = reconcile_statefulset(

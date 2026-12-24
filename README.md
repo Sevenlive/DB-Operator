@@ -31,6 +31,8 @@ spec:
   storageClass: local-path
   dbName: defaultdb            # Bootstrap database
   user: defaultuser            # Bootstrap user
+  tailscale:
+    enable: false              # Optional: expose Service via Tailscale Operator
 ```
 
 ### 2. `Database` (Kind: `Database`, short: `db`)
