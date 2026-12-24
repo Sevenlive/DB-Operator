@@ -487,7 +487,7 @@ def on_statefulset_event(event, logger, **kwargs):
 # ==========================================
 
 def get_instance_credentials(custom_api, core_api, instance_name, namespace):
-    """Retrieve database instance endpoint and root credentials."""
+    """Retrieve database instance object, endpoint, and root credentials."""
     instance = custom_api.get_namespaced_custom_object(
         group="db.n3infra.de",
         version="v1alpha1",
@@ -508,12 +508,50 @@ def get_instance_credentials(custom_api, core_api, instance_name, namespace):
     db_port = port_map[db_type]
     db_host = f"{instance_name}-service.{namespace}.svc.cluster.local"
     
-    return db_type, db_host, db_port, root_user, root_password, root_db
+    return instance, db_type, db_host, db_port, root_user, root_password, root_db
+
+
+def ensure_instance_owner_reference(meta, patch, instance, logger):
+    """Ensure the child CR has an ownerReference pointing to its parent DatabaseInstance."""
+    instance_meta = instance.get('metadata', {})
+    instance_name = instance_meta.get('name')
+    instance_uid = instance_meta.get('uid')
+    if not instance_name or not instance_uid:
+        return
+
+    existing_refs = list(meta.get('ownerReferences') or [])
+    desired_ref = {
+        "apiVersion": "db.n3infra.de/v1alpha1",
+        "kind": "DatabaseInstance",
+        "name": instance_name,
+        "uid": instance_uid,
+        "controller": True,
+        "blockOwnerDeletion": True,
+    }
+
+    for ref in existing_refs:
+        if (
+            ref.get("apiVersion") == desired_ref["apiVersion"]
+            and ref.get("kind") == desired_ref["kind"]
+            and ref.get("name") == desired_ref["name"]
+            and ref.get("uid") == desired_ref["uid"]
+            and ref.get("controller") is True
+            and ref.get("blockOwnerDeletion") is True
+        ):
+            return
+
+    new_refs = [
+        ref for ref in existing_refs
+        if not (ref.get("apiVersion") == "db.n3infra.de/v1alpha1" and ref.get("kind") == "DatabaseInstance")
+    ]
+    new_refs.append(desired_ref)
+    patch.meta['ownerReferences'] = new_refs
+    logger.info(f"Linked ownerReference to DatabaseInstance/{instance_name} (uid={instance_uid})")
 
 @kopf.on.create('db.n3infra.de', 'v1alpha1', 'databases')
 @kopf.on.update('db.n3infra.de', 'v1alpha1', 'databases')
 @kopf.on.resume('db.n3infra.de', 'v1alpha1', 'databases')
-def reconcile_logical_database(spec, name, namespace, patch, logger, **kwargs):
+def reconcile_logical_database(spec, meta, name, namespace, patch, logger, **kwargs):
     """Reconcile logical databases created inside a DatabaseInstance."""
     instance_name = spec.get('instanceRef', {}).get('name')
     db_name = spec.get('dbName')
@@ -526,13 +564,15 @@ def reconcile_logical_database(spec, name, namespace, patch, logger, **kwargs):
     
     # 1. Fetch parent DatabaseInstance details and root credentials
     try:
-        db_type, db_host, db_port, root_user, root_password, root_db = get_instance_credentials(
+        instance, db_type, db_host, db_port, root_user, root_password, root_db = get_instance_credentials(
             custom_api, core_api, instance_name, namespace
         )
     except k8s.exceptions.ApiException as e:
         if e.status == 404:
             raise kopf.TemporaryError(f"DatabaseInstance {instance_name} not ready or not found. Retrying...", delay=15)
         raise e
+
+    ensure_instance_owner_reference(meta, patch, instance, logger)
         
     logger.info(f"Connecting to {db_type} database instance {instance_name} at {db_host}:{db_port}")
     
@@ -576,7 +616,7 @@ def delete_logical_database(spec, name, namespace, logger, **kwargs):
     core_api = k8s.CoreV1Api()
     
     try:
-        db_type, db_host, db_port, root_user, root_password, root_db = get_instance_credentials(
+        instance, db_type, db_host, db_port, root_user, root_password, root_db = get_instance_credentials(
             custom_api, core_api, instance_name, namespace
         )
     except k8s.exceptions.ApiException as e:
@@ -584,6 +624,10 @@ def delete_logical_database(spec, name, namespace, logger, **kwargs):
             logger.info(f"Parent DatabaseInstance {instance_name} already deleted or not found. Skipping database drop.")
             return
         raise e
+
+    if instance.get('metadata', {}).get('deletionTimestamp'):
+        logger.info(f"Parent DatabaseInstance {instance_name} is terminating. Skipping database drop for `{db_name}`.")
+        return
         
     logger.info(f"Deleting/dropping {db_type} database `{db_name}` from instance {instance_name}")
     
@@ -622,7 +666,7 @@ def delete_logical_database(spec, name, namespace, logger, **kwargs):
 @kopf.on.create('db.n3infra.de', 'v1alpha1', 'databaseusers')
 @kopf.on.update('db.n3infra.de', 'v1alpha1', 'databaseusers')
 @kopf.on.resume('db.n3infra.de', 'v1alpha1', 'databaseusers')
-def reconcile_database_user(spec, name, namespace, patch, logger, **kwargs):
+def reconcile_database_user(spec, meta, name, namespace, patch, logger, **kwargs):
     """Reconcile database user credentials and permission grants."""
     instance_name = spec.get('instanceRef', {}).get('name')
     username = spec.get('username')
@@ -662,13 +706,15 @@ def reconcile_database_user(spec, name, namespace, patch, logger, **kwargs):
 
     # 2. Fetch parent DatabaseInstance details and root credentials
     try:
-        db_type, db_host, db_port, root_user, root_password, root_db = get_instance_credentials(
+        instance, db_type, db_host, db_port, root_user, root_password, root_db = get_instance_credentials(
             custom_api, core_api, instance_name, namespace
         )
     except k8s.exceptions.ApiException as e:
         if e.status == 404:
             raise kopf.TemporaryError(f"DatabaseInstance {instance_name} not ready. Retrying in 15s...", delay=15)
         raise e
+
+    ensure_instance_owner_reference(meta, patch, instance, logger)
         
     # 3. Connect to server and create database user account + grants
     try:
@@ -751,7 +797,7 @@ def delete_database_user(spec, name, namespace, logger, **kwargs):
     core_api = k8s.CoreV1Api()
     
     try:
-        db_type, db_host, db_port, root_user, root_password, root_db = get_instance_credentials(
+        instance, db_type, db_host, db_port, root_user, root_password, root_db = get_instance_credentials(
             custom_api, core_api, instance_name, namespace
         )
     except k8s.exceptions.ApiException as e:
@@ -759,6 +805,10 @@ def delete_database_user(spec, name, namespace, logger, **kwargs):
             logger.info(f"Parent DatabaseInstance {instance_name} already deleted or not found. Skipping user drop.")
             return
         raise e
+
+    if instance.get('metadata', {}).get('deletionTimestamp'):
+        logger.info(f"Parent DatabaseInstance {instance_name} is terminating. Skipping user drop for `{username}`.")
+        return
         
     logger.info(f"Deleting/dropping {db_type} database user `{username}` from instance {instance_name}")
     
