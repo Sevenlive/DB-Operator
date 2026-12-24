@@ -1,0 +1,18 @@
+apiVersion: v2
+name: db-operator
+description: A Kubernetes Operator for multi-tenant database instances, schemas, users, and backups
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - kubernetes
+  - operator
+  - database
+  - mysql
+  - postgresql
+  - mongodb
+home: https://github.com/Sevenlive/DB-Operator
+sources:
+  - https://github.com/Sevenlive/DB-Operator
+maintainers:
+  - name: Sevenlive

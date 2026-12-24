@@ -1,4 +1,4 @@
-.PHONY: setup-venv run-local apply-crd delete-crd build-image deploy-operator test-deploy clean help
+.PHONY: setup-venv run-local apply-crd delete-crd build-image deploy-operator test-deploy clean help helm-lint helm-package
 
 VENV = .venv
 PYTHON = $(VENV)/bin/python
@@ -14,6 +14,8 @@ help:
 	@echo "  test-deploy     - Apply sample database definitions (mysql, postgres, mongodb)"
 	@echo "  clean-test      - Delete sample database definitions"
 	@echo "  build-image     - Build operator Docker image"
+	@echo "  helm-lint       - Lint Helm chart"
+	@echo "  helm-package    - Package Helm chart"
 
 setup-venv:
 	python3 -m venv $(VENV)
@@ -41,3 +43,9 @@ clean-test:
 
 build-image:
 	docker build -t db-operator:latest .
+
+helm-lint:
+	helm lint charts/db-operator
+
+helm-package:
+	helm package charts/db-operator -d dist/

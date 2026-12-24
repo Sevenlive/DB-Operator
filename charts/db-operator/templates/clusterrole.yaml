@@ -1,0 +1,52 @@
+{{- if .Values.rbac.create -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "db-operator.fullname" . }}-role
+  labels:
+    {{- include "db-operator.labels" . | nindent 4 }}
+rules:
+  # Database Custom Resources
+  - apiGroups: ["db.n3infra.de"]
+    resources:
+      - databaseinstances
+      - databaseinstances/status
+      - databaseinstances/finalizers
+      - databases
+      - databases/status
+      - databases/finalizers
+      - databaseusers
+      - databaseusers/status
+      - databaseusers/finalizers
+      - backupschedules
+      - backupschedules/status
+      - backupschedules/finalizers
+    verbs: ["*"]
+  # Core Kubernetes Resources
+  - apiGroups: [""]
+    resources: ["secrets", "persistentvolumeclaims", "services"]
+    verbs: ["*"]
+  # Apps Kubernetes Resources
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["*"]
+  # Batch Kubernetes Resources
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["*"]
+  # Events monitoring
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  # Namespaces watch for Kopf framework
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  # Kopf peering and coordination
+  - apiGroups: ["kopf.dev"]
+    resources: ["kopfpeerings"]
+    verbs: ["*"]
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["get", "list", "watch"]
+{{- end }}

@@ -1,0 +1,17 @@
+# Patterns to ignore when packaging a chart.
+.DS_Store
+# Common VCS dirs
+.git/
+.gitignore
+# Common editor artifacts
+*.swp
+*.bak
+*.tmp
+*.orig
+*~
+# Various packages
+*.tgz
+.project
+.idea/
+*.tmproj
+.vscode/

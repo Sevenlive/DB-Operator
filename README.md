@@ -106,6 +106,33 @@ Apply the operator ServiceAccount, ClusterRole, ClusterRoleBinding, and Deployme
 kubectl apply -f operator-deploy.yaml
 ```
 
+### 4. Deploy via Helm
+Alternatively, install the operator using the Helm chart (published as an OCI package to GHCR):
+```bash
+# Install directly from GHCR OCI registry
+helm install db-operator oci://ghcr.io/sevenlive/charts/db-operator --version <version>
+
+# Or install from the local repository
+helm install db-operator ./charts/db-operator
+```
+
+---
+
+## Releases & CI/CD
+
+Releases are automated via GitHub Actions (`.github/workflows/release.yml`).
+Trigger a release by pushing a semver tag:
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+or trigger the workflow manually via **Actions > Release > Run workflow**.
+
+The workflow will:
+1. Build and push multi-architecture container images (`linux/amd64`, `linux/arm64`) to `ghcr.io/sevenlive/db-operator`.
+2. Package and publish the Helm chart to `oci://ghcr.io/sevenlive/charts/db-operator`.
+3. Create a GitHub Release with changelog notes and the Helm Chart archive attached.
+
 ---
 
 ## Cleanup and Garbage Collection

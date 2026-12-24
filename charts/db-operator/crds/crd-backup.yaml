@@ -1,0 +1,77 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: backupschedules.db.n3infra.de
+spec:
+  group: db.n3infra.de
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - instanceRef
+                - schedule
+              properties:
+                instanceRef:
+                  type: object
+                  required:
+                    - name
+                  properties:
+                    name:
+                      type: string
+                schedule:
+                  type: string
+                database:
+                  type: string
+                storage:
+                  type: string
+                  pattern: '^[0-9]+(\.[0-9]+)?(Ei|Pi|Ti|Gi|Mi|Ki|E|P|T|G|M|K)?$'
+                  default: "1Gi"
+                storageClass:
+                  type: string
+                  default: "local-path"
+                keep:
+                  type: integer
+                  minimum: 1
+                  default: 7
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                lastBackupTime:
+                  type: string
+                message:
+                  type: string
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Instance
+          type: string
+          jsonPath: .spec.instanceRef.name
+        - name: Schedule
+          type: string
+          jsonPath: .spec.schedule
+        - name: Keep
+          type: integer
+          jsonPath: .spec.keep
+        - name: Status
+          type: string
+          jsonPath: .status.phase
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+  scope: Namespaced
+  names:
+    plural: backupschedules
+    singular: backupschedule
+    kind: BackupSchedule
+    shortNames:
+      - bks
+      - bs
