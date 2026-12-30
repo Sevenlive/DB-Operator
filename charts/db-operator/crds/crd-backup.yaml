@@ -40,6 +40,39 @@ spec:
                   type: integer
                   minimum: 1
                   default: 7
+                serviceAccountName:
+                  type: string
+                s3:
+                  type: object
+                  required:
+                    - bucket
+                  properties:
+                    bucket:
+                      type: string
+                    prefix:
+                      type: string
+                    endpoint:
+                      type: string
+                    region:
+                      type: string
+                    uploaderImage:
+                      type: string
+                      default: "amazon/aws-cli:2.17.0"
+                    credentialsSecretRef:
+                      type: object
+                      required:
+                        - name
+                      properties:
+                        name:
+                          type: string
+                        accessKeyKey:
+                          type: string
+                          default: "AWS_ACCESS_KEY_ID"
+                        secretKeyKey:
+                          type: string
+                          default: "AWS_SECRET_ACCESS_KEY"
+                        sessionTokenKey:
+                          type: string
             status:
               type: object
               properties:

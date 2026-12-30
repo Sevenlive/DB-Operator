@@ -2,8 +2,8 @@ apiVersion: v2
 name: db-operator
 description: A Kubernetes Operator for multi-tenant database instances, schemas, users, and backups
 type: application
-version: 0.1.2
-appVersion: "0.1.2"
+version: 0.2.0
+appVersion: "0.2.0"
 keywords:
   - kubernetes
   - operator

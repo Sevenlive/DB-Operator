@@ -65,7 +65,7 @@ spec:
 ```
 
 ### 4. `BackupSchedule` (Kind: `BackupSchedule`, short: `bks`)
-Schedules automated backups using a native Kubernetes `CronJob`. Backups are compressed (`.sql` or `.gz`) and saved to a dedicated PVC. Older backups are automatically rotated.
+Schedules automated backups using a native Kubernetes `CronJob`. Backups are compressed (`.sql` or `.gz`) and saved to a dedicated PVC. Older backups are automatically rotated. Optionally, each backup can also be uploaded to an S3 or S3-compatible endpoint via an `s3-uploader` container (running after the database dump `initContainer`) using the standard AWS credential chain — supporting **EKS Pod Identity**, **IRSA**, EC2 instance profiles, or static credentials via a Kubernetes `Secret`.
 ```yaml
 apiVersion: db.n3infra.de/v1alpha1
 kind: BackupSchedule
@@ -78,6 +78,18 @@ spec:
   database: "db_alpha"          # Optional, defaults to entire instance
   storage: "1Gi"
   keep: 7                       # Number of historical backups to retain
+  serviceAccountName: backup-sa # Optional, e.g. for EKS Pod Identity or IRSA
+  s3:                           # Optional S3 upload configuration
+    bucket: "my-db-backups"
+    prefix: "mysql/prod"        # Optional key prefix
+    region: "eu-central-1"      # Optional AWS region
+    # endpoint: "https://s3.example.com"  # Optional custom S3-compatible endpoint
+    # uploaderImage: "amazon/aws-cli:2.17.0" # Optional uploader image override
+    # credentialsSecretRef:     # Optional, for static keys instead of Pod Identity / IRSA
+    #   name: s3-credentials
+    #   accessKeyKey: AWS_ACCESS_KEY_ID
+    #   secretKeyKey: AWS_SECRET_ACCESS_KEY
+    #   sessionTokenKey: AWS_SESSION_TOKEN
 ```
 
 ---

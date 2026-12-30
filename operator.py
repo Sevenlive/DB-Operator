@@ -888,7 +888,100 @@ def reconcile_backup_pvc(core_api, name, namespace, storage, storage_class, logg
         core_api.create_namespaced_persistent_volume_claim(namespace, pvc_body)
     return pvc_name
 
-def reconcile_backup_cronjob(batch_api, name, namespace, db_type, db_host, secret_name, pvc_name, schedule, database_name, keep, logger):
+def build_s3_uploader_container(s3_config):
+    """Build the S3 uploader container spec using the default AWS credential chain (Pod Identity, IRSA, or Secret)."""
+    bucket = s3_config.get('bucket')
+    if not bucket:
+        raise kopf.PermanentError("spec.s3.bucket is required when spec.s3 is configured.")
+
+    prefix = s3_config.get('prefix', '')
+    endpoint = s3_config.get('endpoint', '')
+    region = s3_config.get('region')
+    uploader_image = s3_config.get('uploaderImage', 'amazon/aws-cli:2.17.0')
+    credentials_ref = s3_config.get('credentialsSecretRef')
+
+    env_vars = [
+        {"name": "S3_BUCKET", "value": bucket},
+        {"name": "S3_PREFIX", "value": prefix},
+        {"name": "S3_ENDPOINT", "value": endpoint},
+    ]
+
+    if region:
+        env_vars.append({"name": "AWS_DEFAULT_REGION", "value": region})
+        env_vars.append({"name": "AWS_REGION", "value": region})
+
+    if credentials_ref:
+        ref_name = credentials_ref.get('name')
+        if not ref_name:
+            raise kopf.PermanentError("spec.s3.credentialsSecretRef.name is required when credentialsSecretRef is set.")
+        access_key_key = credentials_ref.get('accessKeyKey', 'AWS_ACCESS_KEY_ID')
+        secret_key_key = credentials_ref.get('secretKeyKey', 'AWS_SECRET_ACCESS_KEY')
+        session_token_key = credentials_ref.get('sessionTokenKey')
+
+        env_vars.append({
+            "name": "AWS_ACCESS_KEY_ID",
+            "valueFrom": {"secretKeyRef": {"name": ref_name, "key": access_key_key}}
+        })
+        env_vars.append({
+            "name": "AWS_SECRET_ACCESS_KEY",
+            "valueFrom": {"secretKeyRef": {"name": ref_name, "key": secret_key_key}}
+        })
+        if session_token_key:
+            env_vars.append({
+                "name": "AWS_SESSION_TOKEN",
+                "valueFrom": {"secretKeyRef": {"name": ref_name, "key": session_token_key}}
+            })
+
+    upload_script = """set -eu
+BACKUP_FILE=$(cat /backups/.latest_backup)
+if [ -z "${BACKUP_FILE}" ] || [ ! -f "${BACKUP_FILE}" ]; then
+  echo "Backup file not found: ${BACKUP_FILE}" >&2
+  exit 1
+fi
+FILE_NAME=$(basename "${BACKUP_FILE}")
+TRIMMED_PREFIX=$(printf '%s' "${S3_PREFIX}" | sed 's:^/*::; s:/*$::')
+if [ -n "${TRIMMED_PREFIX}" ]; then
+  S3_URI="s3://${S3_BUCKET}/${TRIMMED_PREFIX}/${FILE_NAME}"
+else
+  S3_URI="s3://${S3_BUCKET}/${FILE_NAME}"
+fi
+if [ -n "${S3_ENDPOINT}" ]; then
+  aws --endpoint-url "${S3_ENDPOINT}" s3 cp "${BACKUP_FILE}" "${S3_URI}"
+else
+  aws s3 cp "${BACKUP_FILE}" "${S3_URI}"
+fi
+echo "Backup uploaded successfully to: ${S3_URI}"
+"""
+
+    return {
+        "name": "s3-uploader",
+        "image": uploader_image,
+        "command": ["/bin/sh", "-c", upload_script],
+        "env": env_vars,
+        "volumeMounts": [
+            {
+                "name": "backups-volume",
+                "mountPath": "/backups",
+                "readOnly": True
+            }
+        ]
+    }
+
+def reconcile_backup_cronjob(
+    batch_api,
+    name,
+    namespace,
+    db_type,
+    db_host,
+    secret_name,
+    pvc_name,
+    schedule,
+    database_name,
+    keep,
+    logger,
+    service_account_name=None,
+    s3_config=None
+):
     cron_name = f"{name}-backup-cron"
     
     # Image selection
@@ -911,16 +1004,19 @@ def reconcile_backup_cronjob(batch_api, name, namespace, db_type, db_host, secre
             "name": "DB_PASSWORD",
             "valueFrom": {"secretKeyRef": {"name": secret_name, "key": "password"}}
         })
-        script_cmd = """export MYSQL_PWD="${DB_PASSWORD}"
+        script_cmd = """set -eu
+export MYSQL_PWD="${DB_PASSWORD}"
+TIMESTAMP=$(date +%Y%m%d%H%M%S)
 if [ -z "${DATABASE_NAME}" ]; then
-  BACKUP_FILE="/backups/backup-all-$(date +%Y%m%d%H%M%S).sql"
+  BACKUP_FILE="/backups/backup-all-${TIMESTAMP}.sql"
   mysqldump -h "${DB_HOST}" -u root --all-databases > "${BACKUP_FILE}"
 else
-  BACKUP_FILE="/backups/backup-${DATABASE_NAME}-$(date +%Y%m%d%H%M%S).sql"
+  BACKUP_FILE="/backups/backup-${DATABASE_NAME}-${TIMESTAMP}.sql"
   mysqldump -h "${DB_HOST}" -u root "${DATABASE_NAME}" > "${BACKUP_FILE}"
 fi
+printf '%s\\n' "${BACKUP_FILE}" > /backups/.latest_backup
 echo "Backup completed successfully: ${BACKUP_FILE}"
-ls -tp /backups/backup-*.sql | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xargs -I {} rm -f -- {}
+(ls -tp /backups/backup-*.sql 2>/dev/null | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xargs -I {} rm -f -- {}) || true
 """
     elif db_type == "postgres":
         env_vars.append({
@@ -931,16 +1027,19 @@ ls -tp /backups/backup-*.sql | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xar
             "name": "DB_PASSWORD",
             "valueFrom": {"secretKeyRef": {"name": secret_name, "key": "password"}}
         })
-        script_cmd = """export PGPASSWORD="${DB_PASSWORD}"
+        script_cmd = """set -eu
+export PGPASSWORD="${DB_PASSWORD}"
+TIMESTAMP=$(date +%Y%m%d%H%M%S)
 if [ -z "${DATABASE_NAME}" ]; then
-  BACKUP_FILE="/backups/backup-all-$(date +%Y%m%d%H%M%S).sql"
+  BACKUP_FILE="/backups/backup-all-${TIMESTAMP}.sql"
   pg_dumpall -h "${DB_HOST}" -U "${DB_USER}" > "${BACKUP_FILE}"
 else
-  BACKUP_FILE="/backups/backup-${DATABASE_NAME}-$(date +%Y%m%d%H%M%S).sql"
+  BACKUP_FILE="/backups/backup-${DATABASE_NAME}-${TIMESTAMP}.sql"
   pg_dump -h "${DB_HOST}" -U "${DB_USER}" -d "${DATABASE_NAME}" > "${BACKUP_FILE}"
 fi
+printf '%s\\n' "${BACKUP_FILE}" > /backups/.latest_backup
 echo "Backup completed successfully: ${BACKUP_FILE}"
-ls -tp /backups/backup-*.sql | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xargs -I {} rm -f -- {}
+(ls -tp /backups/backup-*.sql 2>/dev/null | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xargs -I {} rm -f -- {}) || true
 """
     elif db_type == "mongodb":
         env_vars.append({
@@ -951,16 +1050,53 @@ ls -tp /backups/backup-*.sql | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xar
             "name": "DB_PASSWORD",
             "valueFrom": {"secretKeyRef": {"name": secret_name, "key": "password"}}
         })
-        script_cmd = """if [ -z "${DATABASE_NAME}" ]; then
-  BACKUP_FILE="/backups/backup-all-$(date +%Y%m%d%H%M%S).gz"
+        script_cmd = """set -eu
+TIMESTAMP=$(date +%Y%m%d%H%M%S)
+if [ -z "${DATABASE_NAME}" ]; then
+  BACKUP_FILE="/backups/backup-all-${TIMESTAMP}.gz"
   mongodump --host "${DB_HOST}" -u "${DB_USER}" -p "${DB_PASSWORD}" --authenticationDatabase admin --archive="${BACKUP_FILE}" --gzip
 else
-  BACKUP_FILE="/backups/backup-${DATABASE_NAME}-$(date +%Y%m%d%H%M%S).gz"
+  BACKUP_FILE="/backups/backup-${DATABASE_NAME}-${TIMESTAMP}.gz"
   mongodump --host "${DB_HOST}" -u "${DB_USER}" -p "${DB_PASSWORD}" --authenticationDatabase admin -d "${DATABASE_NAME}" --archive="${BACKUP_FILE}" --gzip
 fi
+printf '%s\\n' "${BACKUP_FILE}" > /backups/.latest_backup
 echo "Backup completed successfully: ${BACKUP_FILE}"
-ls -tp /backups/backup-*.gz | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xargs -I {} rm -f -- {}
+(ls -tp /backups/backup-*.gz 2>/dev/null | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xargs -I {} rm -f -- {}) || true
 """
+
+    backup_container = {
+        "name": "backup-worker",
+        "image": image_name,
+        "command": ["/bin/sh", "-c", script_cmd],
+        "env": env_vars,
+        "volumeMounts": [
+            {
+                "name": "backups-volume",
+                "mountPath": "/backups"
+            }
+        ]
+    }
+
+    pod_spec = {
+        "restartPolicy": "OnFailure",
+        "volumes": [
+            {
+                "name": "backups-volume",
+                "persistentVolumeClaim": {
+                    "claimName": pvc_name
+                }
+            }
+        ]
+    }
+
+    if service_account_name:
+        pod_spec["serviceAccountName"] = service_account_name
+
+    if s3_config:
+        pod_spec["initContainers"] = [backup_container]
+        pod_spec["containers"] = [build_s3_uploader_container(s3_config)]
+    else:
+        pod_spec["containers"] = [backup_container]
 
     cron_body = {
         "apiVersion": "batch/v1",
@@ -975,31 +1111,7 @@ ls -tp /backups/backup-*.gz | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xarg
             "jobTemplate": {
                 "spec": {
                     "template": {
-                        "spec": {
-                            "restartPolicy": "OnFailure",
-                            "containers": [
-                                {
-                                    "name": "backup-worker",
-                                    "image": image_name,
-                                    "command": ["/bin/sh", "-c", script_cmd],
-                                    "env": env_vars,
-                                    "volumeMounts": [
-                                        {
-                                            "name": "backups-volume",
-                                            "mountPath": "/backups"
-                                        }
-                                    ]
-                                }
-                            ],
-                            "volumes": [
-                                {
-                                    "name": "backups-volume",
-                                    "persistentVolumeClaim": {
-                                        "claimName": pvc_name
-                                    }
-                                }
-                            ]
-                        }
+                        "spec": pod_spec
                     }
                 }
             }
@@ -1008,9 +1120,10 @@ ls -tp /backups/backup-*.gz | grep -v '/$' | tail -n +$((KEEP_COUNT + 1)) | xarg
     kopf.adopt(cron_body)
     
     try:
-        batch_api.read_namespaced_cron_job(cron_name, namespace)
-        logger.info(f"CronJob {cron_name} already exists. Updating.")
-        batch_api.patch_namespaced_cron_job(cron_name, namespace, cron_body)
+        existing_cron = batch_api.read_namespaced_cron_job(cron_name, namespace)
+        logger.info(f"CronJob {cron_name} already exists. Replacing.")
+        cron_body["metadata"]["resourceVersion"] = existing_cron.metadata.resource_version
+        batch_api.replace_namespaced_cron_job(cron_name, namespace, cron_body)
     except k8s.exceptions.ApiException as e:
         if e.status != 404:
             raise e
@@ -1029,6 +1142,8 @@ def reconcile_backup_schedule(spec, name, namespace, patch, logger, **kwargs):
     storage = spec.get('storage', '1Gi')
     storage_class = spec.get('storageClass', 'local-path')
     keep = spec.get('keep', 7)
+    service_account_name = spec.get('serviceAccountName')
+    s3_config = spec.get('s3')
     
     if not instance_name or not schedule:
         raise kopf.PermanentError("instanceRef.name and schedule spec parameters are required.")
@@ -1064,9 +1179,24 @@ def reconcile_backup_schedule(spec, name, namespace, patch, logger, **kwargs):
     
     # 3. Reconcile CronJob
     cron_name = reconcile_backup_cronjob(
-        batch_api, name, namespace, db_type, db_host, secret_name, pvc_name, schedule, database_name, keep, logger
+        batch_api,
+        name,
+        namespace,
+        db_type,
+        db_host,
+        secret_name,
+        pvc_name,
+        schedule,
+        database_name,
+        keep,
+        logger,
+        service_account_name=service_account_name,
+        s3_config=s3_config
     )
     
     patch.status['phase'] = 'Running'
-    patch.status['message'] = f"BackupSchedule reconciled successfully. CronJob: {cron_name}"
+    if s3_config:
+        patch.status['message'] = f"BackupSchedule reconciled successfully. CronJob: {cron_name} (S3 bucket: {s3_config.get('bucket')})"
+    else:
+        patch.status['message'] = f"BackupSchedule reconciled successfully. CronJob: {cron_name}"
 
